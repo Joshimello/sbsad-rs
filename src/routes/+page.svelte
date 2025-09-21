@@ -68,6 +68,10 @@
 	let speechRecognition = $state<SpeechRecognition | null>(null);
 	let autoTranscribe = $state(true);
 	let recognitionLanguage = $state('en-US');
+	let recordingFormat = $state('webm');
+
+	// Safari detection
+	let isSafari = $state(false);
 
 	// Equalizer frequencies and values (500, 1000, 2000, 4000, 8000 Hz)
 	const frequencies = [500, 1000, 2000, 4000, 8000];
@@ -101,6 +105,12 @@
 	);
 
 	onMount(async () => {
+		// Detect Safari
+		isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+
+		// Log supported recording formats for debugging
+		detectSupportedFormats();
+
 		await loadDevices();
 		initializeAudioContext();
 		setupSpeechRecognition();
@@ -119,7 +129,14 @@
 			console.log('Found devices:', devices.length);
 
 			audioInputDevices = devices.filter((device) => device.kind === 'audioinput');
-			audioOutputDevices = devices.filter((device) => device.kind === 'audiooutput');
+
+			// Safari doesn't properly support audio output device selection
+			if (!isSafari) {
+				audioOutputDevices = devices.filter((device) => device.kind === 'audiooutput');
+			} else {
+				audioOutputDevices = [];
+				console.log('Safari detected - audio output device selection disabled');
+			}
 
 			console.log(
 				'Audio inputs:',
@@ -133,7 +150,7 @@
 				selectedAudioInput = audioInputDevices[0].deviceId;
 				console.log('Selected default audio input:', audioInputDevices[0].label);
 			}
-			if (audioOutputDevices.length > 0) {
+			if (audioOutputDevices.length > 0 && !isSafari) {
 				selectedAudioOutput = audioOutputDevices[0].deviceId;
 				console.log('Selected default audio output:', audioOutputDevices[0].label);
 			}
@@ -259,10 +276,9 @@
 		// Connect to output
 		currentNode.connect(outputNode);
 
-		// If we have an audio element, connect to it
-		if (selectedAudioOutput) {
-			currentNode.connect(audioContext!.destination);
-		}
+		// Always connect to audio context destination (Safari doesn't support device selection)
+		currentNode.connect(audioContext!.destination);
+
 		console.log('Audio chain connected');
 	}
 
@@ -293,7 +309,7 @@
 				stopStreaming();
 				await startStreaming();
 			}
-		} else if (deviceType === 'audio-output') {
+		} else if (deviceType === 'audio-output' && !isSafari) {
 			selectedAudioOutput = deviceId;
 		}
 	}
@@ -311,9 +327,34 @@
 
 		try {
 			recordedChunks = [];
-			mediaRecorder = new MediaRecorder(outputNode.stream, {
-				mimeType: 'audio/webm'
-			});
+
+			// Safari-compatible MIME type detection
+			let mimeType = 'audio/webm';
+			let fileExtension = 'webm';
+
+			if (isSafari || !MediaRecorder.isTypeSupported('audio/webm')) {
+				if (MediaRecorder.isTypeSupported('audio/mp4')) {
+					mimeType = 'audio/mp4';
+					fileExtension = 'm4a';
+				} else if (MediaRecorder.isTypeSupported('audio/aac')) {
+					mimeType = 'audio/aac';
+					fileExtension = 'aac';
+				} else if (MediaRecorder.isTypeSupported('audio/wav')) {
+					mimeType = 'audio/wav';
+					fileExtension = 'wav';
+				} else {
+					// Fallback without specifying MIME type
+					mimeType = '';
+					fileExtension = 'audio';
+				}
+			}
+
+			console.log(`Recording with MIME type: ${mimeType || 'default'}`);
+			recordingFormat = fileExtension;
+
+			mediaRecorder = mimeType
+				? new MediaRecorder(outputNode.stream, { mimeType })
+				: new MediaRecorder(outputNode.stream);
 
 			mediaRecorder.ondataavailable = (event) => {
 				if (event.data.size > 0) {
@@ -322,7 +363,8 @@
 			};
 
 			mediaRecorder.onstop = () => {
-				const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+				const blobType = mimeType || 'audio/webm';
+				const blob = new Blob(recordedChunks, { type: blobType });
 				if (recordingUrl) {
 					URL.revokeObjectURL(recordingUrl);
 				}
@@ -335,6 +377,8 @@
 			console.log('Recording started');
 		} catch (error) {
 			console.error('Error starting recording:', error);
+			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+			alert(`Recording failed: ${errorMessage}. Please try again.`);
 		}
 	}
 
@@ -480,11 +524,30 @@
 			}
 		}
 	}
+
+	function detectSupportedFormats() {
+		const formats = [
+			'audio/webm',
+			'audio/webm;codecs=opus',
+			'audio/mp4',
+			'audio/mp4;codecs=mp4a.40.2',
+			'audio/aac',
+			'audio/wav',
+			'audio/ogg',
+			'audio/ogg;codecs=opus'
+		];
+
+		console.log('MediaRecorder format support:');
+		formats.forEach((format) => {
+			const supported = MediaRecorder.isTypeSupported(format);
+			console.log(`${format}: ${supported ? '✅' : '❌'}`);
+		});
+	}
 </script>
 
 <div class="container mx-auto md:p-8 p-3 max-w-4xl">
 	<!-- Device Selection -->
-	<div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+	<div class="grid grid-cols-1 {isSafari ? 'md:grid-cols-1' : 'md:grid-cols-2'} gap-4 mb-8">
 		<div>
 			<Label class="block text-sm font-medium mb-2">Audio Input</Label>
 			<Select.Root
@@ -514,29 +577,43 @@
 
 		<div>
 			<Label class="block text-sm font-medium mb-2">Audio Output</Label>
-			<Select.Root
-				type="single"
-				name="audioOutput"
-				bind:value={selectedAudioOutput}
-				onValueChange={(value) => value && onDeviceChange('audio-output', value)}
-			>
-				<Select.Trigger class="w-full">
-					{audioOutputTriggerContent}
-				</Select.Trigger>
-				<Select.Content>
-					<Select.Group>
-						<Select.Label>Audio Output Devices</Select.Label>
-						{#each audioOutputDevices as device (device.deviceId)}
-							<Select.Item
-								value={device.deviceId}
-								label={device.label || `Audio Output ${device.deviceId.slice(0, 8)}`}
-							>
-								{device.label || `Audio Output ${device.deviceId.slice(0, 8)}`}
-							</Select.Item>
-						{/each}
-					</Select.Group>
-				</Select.Content>
-			</Select.Root>
+			{#if isSafari}
+				<div class="p-3 bg-orange-50 border border-orange-200 rounded-md">
+					<div class="flex items-center gap-2">
+						<span class="text-orange-600">⚠️</span>
+						<span class="text-sm text-orange-700"
+							>Safari doesn't support selecting audio output devices</span
+						>
+					</div>
+					<p class="text-xs text-orange-600 mt-1">
+						Audio will play through your system's default output device
+					</p>
+				</div>
+			{:else}
+				<Select.Root
+					type="single"
+					name="audioOutput"
+					bind:value={selectedAudioOutput}
+					onValueChange={(value) => value && onDeviceChange('audio-output', value)}
+				>
+					<Select.Trigger class="w-full">
+						{audioOutputTriggerContent}
+					</Select.Trigger>
+					<Select.Content>
+						<Select.Group>
+							<Select.Label>Audio Output Devices</Select.Label>
+							{#each audioOutputDevices as device (device.deviceId)}
+								<Select.Item
+									value={device.deviceId}
+									label={device.label || `Audio Output ${device.deviceId.slice(0, 8)}`}
+								>
+									{device.label || `Audio Output ${device.deviceId.slice(0, 8)}`}
+								</Select.Item>
+							{/each}
+						</Select.Group>
+					</Select.Content>
+				</Select.Root>
+			{/if}
 		</div>
 	</div>
 
@@ -576,10 +653,10 @@
 		{#if recordingUrl}
 			<a
 				href={recordingUrl}
-				download="filtered-audio.webm"
+				download={`filtered-audio.${recordingFormat}`}
 				class="px-3 py-2 text-sm md:px-4 md:py-2 md:text-base bg-purple-500 text-white rounded-md hover:bg-purple-600 font-medium transition-colors"
 			>
-				💾 Download
+				💾 Download (.{recordingFormat})
 			</a>
 		{/if}
 	</div>
@@ -831,7 +908,11 @@
 							? 'text-green-600 font-medium'
 							: 'text-gray-600'}
 				>
-					{isRecording ? 'Recording...' : recordingUrl ? 'Ready to play' : 'None'}
+					{isRecording
+						? `Recording (${recordingFormat})...`
+						: recordingUrl
+							? `Ready to play (.${recordingFormat})`
+							: 'None'}
 				</span>
 			</div>
 			<div class="flex items-center gap-2">
@@ -848,6 +929,12 @@
 					</span>
 				</div>
 			{/if}
+			<div class="flex items-center gap-2">
+				Browser Compatibility:
+				<span class={isSafari ? 'text-orange-600 font-medium' : 'text-green-600 font-medium'}>
+					{isSafari ? 'Safari (Limited)' : 'Full Support'}
+				</span>
+			</div>
 		</div>
 	</div>
 </div>
