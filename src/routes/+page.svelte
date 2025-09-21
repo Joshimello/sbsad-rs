@@ -32,6 +32,14 @@
 		}
 	});
 
+	// Reactive effect to update speech recognition language
+	$effect(() => {
+		if (speechRecognition) {
+			speechRecognition.lang = recognitionLanguage;
+			console.log(`Speech recognition language changed to ${recognitionLanguage}`);
+		}
+	});
+
 	// Audio state
 	let audioContext = $state<AudioContext | null>(null);
 	let sourceNode = $state<MediaStreamAudioSourceNode | null>(null);
@@ -53,6 +61,13 @@
 	let isRecording = $state(false);
 	let isPlaying = $state(false);
 	let playbackSpeed = $state(1.0);
+	let isTranscribing = $state(false);
+	let transcription = $state('');
+	let transcriptionConfidence = $state(0);
+	let transcriptionAlternatives = $state<string[]>([]);
+	let speechRecognition = $state<SpeechRecognition | null>(null);
+	let autoTranscribe = $state(true);
+	let recognitionLanguage = $state('en-US');
 
 	// Equalizer frequencies and values (500, 1000, 2000, 4000, 8000 Hz)
 	const frequencies = [500, 1000, 2000, 4000, 8000];
@@ -72,6 +87,9 @@
 	let recordedAudio = $state<HTMLAudioElement | null>(null);
 	let recordingUrl = $state<string | null>(null);
 
+	// Speech recognition setup
+	let speechSupported = $state(false);
+
 	// Derived content for select triggers
 	const audioInputTriggerContent = $derived(
 		audioInputDevices.find((d) => d.deviceId === selectedAudioInput)?.label || 'Select Audio Input'
@@ -85,6 +103,7 @@
 	onMount(async () => {
 		await loadDevices();
 		initializeAudioContext();
+		setupSpeechRecognition();
 	});
 
 	async function loadDevices() {
@@ -359,6 +378,11 @@
 
 		recordedAudio.play();
 		console.log('Playing recorded audio');
+
+		// Start transcription if supported and enabled
+		if (speechSupported && speechRecognition && autoTranscribe) {
+			startTranscription();
+		}
 	}
 
 	function stopPlayback() {
@@ -366,6 +390,94 @@
 			recordedAudio.pause();
 			recordedAudio.currentTime = 0;
 			isPlaying = false;
+		}
+		stopTranscription();
+	}
+
+	function setupSpeechRecognition() {
+		if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+			const SpeechRecognitionConstructor =
+				window.SpeechRecognition || window.webkitSpeechRecognition;
+			speechRecognition = new SpeechRecognitionConstructor();
+
+			if (speechRecognition) {
+				speechRecognition.continuous = true;
+				speechRecognition.interimResults = true;
+				speechRecognition.lang = recognitionLanguage;
+				speechRecognition.maxAlternatives = 3;
+
+				speechRecognition.onstart = () => {
+					isTranscribing = true;
+					transcription = '';
+					console.log('Speech recognition started');
+				};
+
+				speechRecognition.onresult = (event) => {
+					let finalTranscript = '';
+					let interimTranscript = '';
+					let confidence = 0;
+					let alternatives: string[] = [];
+
+					for (let i = event.resultIndex; i < event.results.length; i++) {
+						const result = event.results[i];
+						const transcript = result[0].transcript;
+
+						if (result.isFinal) {
+							finalTranscript += transcript;
+							confidence = result[0].confidence;
+
+							// Collect alternatives
+							alternatives = [];
+							for (let j = 0; j < Math.min(result.length, 3); j++) {
+								if (j > 0) alternatives.push(result[j].transcript);
+							}
+						} else {
+							interimTranscript += transcript;
+						}
+					}
+
+					transcription = finalTranscript + interimTranscript;
+					transcriptionConfidence = confidence;
+					transcriptionAlternatives = alternatives;
+				};
+
+				speechRecognition.onerror = (event) => {
+					console.error('Speech recognition error:', event.error);
+					isTranscribing = false;
+				};
+
+				speechRecognition.onend = () => {
+					isTranscribing = false;
+					console.log('Speech recognition ended');
+				};
+
+				speechSupported = true;
+				console.log('Speech recognition initialized');
+			}
+		} else {
+			console.log('Speech recognition not supported');
+			speechSupported = false;
+		}
+	}
+
+	function startTranscription() {
+		if (speechRecognition && !isTranscribing) {
+			try {
+				transcription = '';
+				speechRecognition.start();
+			} catch (error) {
+				console.error('Error starting transcription:', error);
+			}
+		}
+	}
+
+	function stopTranscription() {
+		if (speechRecognition && isTranscribing) {
+			try {
+				speechRecognition.stop();
+			} catch (error) {
+				console.error('Error stopping transcription:', error);
+			}
 		}
 	}
 </script>
@@ -496,6 +608,101 @@
 	{#if recordingUrl}
 		<div class="text-xs text-gray-600 text-center mb-4">
 			💡 Playing a recording will automatically stop live audio streaming
+			{#if speechSupported}
+				<br />🎤 Speech recognition available for transcription
+			{/if}
+		</div>
+	{/if}
+
+	<!-- Speech Transcription -->
+	{#if speechSupported && recordingUrl}
+		<div class="bg-white p-4 rounded-lg border mb-6">
+			<div class="flex items-center justify-between mb-3">
+				<div class="flex items-center gap-2">
+					<Label class="text-sm font-medium">Live Transcription</Label>
+					<span
+						class="text-xs px-2 py-1 rounded {isTranscribing
+							? 'bg-red-100 text-red-700'
+							: 'bg-gray-100 text-gray-600'}"
+					>
+						{isTranscribing ? '🎙️ Listening...' : '⏸️ Idle'}
+					</span>
+				</div>
+				<div class="flex items-center gap-3">
+					<div class="flex items-center space-x-2">
+						<Switch id="auto-transcribe" bind:checked={autoTranscribe} />
+						<Label for="auto-transcribe" class="text-xs">Auto-transcribe</Label>
+					</div>
+					<select bind:value={recognitionLanguage} class="px-2 py-1 text-xs border rounded">
+						<option value="en-US">English (US)</option>
+						<option value="en-GB">English (UK)</option>
+						<option value="es-ES">Spanish</option>
+						<option value="fr-FR">French</option>
+						<option value="de-DE">German</option>
+						<option value="it-IT">Italian</option>
+						<option value="pt-PT">Portuguese</option>
+						<option value="ja-JP">Japanese</option>
+						<option value="ko-KR">Korean</option>
+						<option value="zh-CN">Chinese (Simplified)</option>
+					</select>
+					{#if !autoTranscribe}
+						<button
+							onclick={isTranscribing ? stopTranscription : startTranscription}
+							class="px-2 py-1 text-xs {isTranscribing
+								? 'bg-red-200 hover:bg-red-300 text-red-700'
+								: 'bg-blue-200 hover:bg-blue-300 text-blue-700'} rounded"
+						>
+							{isTranscribing ? '⏹️ Stop' : '🎙️ Start'}
+						</button>
+					{/if}
+					<button
+						onclick={() => (transcription = '')}
+						disabled={!transcription}
+						class="px-2 py-1 text-xs bg-gray-200 hover:bg-gray-300 disabled:bg-gray-100 disabled:cursor-not-allowed rounded"
+					>
+						Clear
+					</button>
+				</div>
+			</div>
+			<div
+				class="min-h-[80px] p-3 bg-gray-50 rounded text-sm border-2 border-dashed border-gray-200 max-h-32 overflow-y-auto"
+			>
+				{#if transcription}
+					<div class="space-y-2">
+						<p class="text-gray-800 whitespace-pre-wrap">{transcription}</p>
+						{#if transcriptionConfidence > 0}
+							<div class="flex items-center gap-2 text-xs">
+								<span class="text-gray-500">Confidence:</span>
+								<span
+									class={transcriptionConfidence > 0.8
+										? 'text-green-600'
+										: transcriptionConfidence > 0.5
+											? 'text-yellow-600'
+											: 'text-red-600'}
+								>
+									{(transcriptionConfidence * 100).toFixed(0)}%
+								</span>
+							</div>
+						{/if}
+						{#if transcriptionAlternatives.length > 0}
+							<details class="text-xs">
+								<summary class="text-gray-500 cursor-pointer">Show alternatives</summary>
+								<div class="mt-1 pl-2 space-y-1">
+									{#each transcriptionAlternatives as alt, i}
+										<p class="text-gray-600">#{i + 2}: {alt}</p>
+									{/each}
+								</div>
+							</details>
+						{/if}
+					</div>
+				{:else}
+					<p class="text-gray-400 italic">
+						{autoTranscribe
+							? 'Transcription will appear here during playback...'
+							: 'Enable auto-transcribe to see speech-to-text during playback'}
+					</p>
+				{/if}
+			</div>
 		</div>
 	{/if}
 
@@ -633,6 +840,14 @@
 					{isPlaying ? `Playing at ${playbackSpeed.toFixed(1)}x` : 'Stopped'}
 				</span>
 			</div>
+			{#if speechSupported}
+				<div class="flex items-center gap-2">
+					Speech Recognition:
+					<span class={isTranscribing ? 'text-blue-600 font-medium' : 'text-gray-600'}>
+						{isTranscribing ? 'Active' : 'Idle'}
+					</span>
+				</div>
+			{/if}
 		</div>
 	</div>
 </div>

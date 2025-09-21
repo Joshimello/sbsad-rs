@@ -27,6 +27,7 @@
 		"@sveltejs/vite-plugin-svelte": "^5.0.0",
 		"@tailwindcss/vite": "^4.0.0",
 		"@tauri-apps/cli": "^2",
+		"@types/dom-speech-recognition": "^0.0.6",
 		"bits-ui": "^2.8.6",
 		"clsx": "^2.1.1",
 		"prettier": "^3.4.2",
