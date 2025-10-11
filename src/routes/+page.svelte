@@ -74,8 +74,9 @@
 	let isSafari = $state(false);
 
 	// Equalizer frequencies and values (500, 1000, 2000, 4000, 8000 Hz)
-	const frequencies = [500, 1000, 2000, 4000, 8000];
+	const frequencies = [250, 500, 1000, 2000, 4000, 8000];
 	let eqValues = $state(frequencies.map(() => 0)); // 0 dB initially
+	let manualDbValues = $state(frequencies.map(() => '')); // Manual dB override values
 
 	// Frequency shifting - maps input frequency to output frequency
 	let frequencyShifts = $state(frequencies.map((freq) => freq.toString())); // Default to same frequency
@@ -317,6 +318,22 @@
 	function onFrequencyShiftChange(bandIndex: number, newFreq: string) {
 		frequencyShifts[bandIndex] = newFreq;
 		console.log(`Frequency shift for ${frequencies[bandIndex]}Hz band changed to ${newFreq}Hz`);
+	}
+
+	function handleManualDbInput(index: number, value: string) {
+		if (value === '') {
+			// Clear manual override, keep slider value
+			manualDbValues[index] = '';
+			return;
+		}
+
+		const numValue = parseFloat(value);
+		if (!isNaN(numValue)) {
+			// Update both manual value and slider value
+			manualDbValues[index] = value;
+			eqValues[index] = numValue;
+			updateEqualizer(index, numValue);
+		}
 	}
 
 	function startRecording() {
@@ -794,8 +811,8 @@
 							type="single"
 							orientation="vertical"
 							bind:value={eqValues[index]}
-							min={-10}
-							max={30}
+							min={-20}
+							max={60}
 							step={1}
 						/>
 					</div>
@@ -808,6 +825,18 @@
 					<!-- dB Value -->
 					<div class="text-xs text-gray-600 mt-1">
 						{eqValues[index] > 0 ? '+' : ''}{eqValues[index]} dB
+					</div>
+
+					<!-- Manual dB Override Input -->
+					<div class="mt-2">
+						<input
+							type="number"
+							bind:value={manualDbValues[index]}
+							oninput={(e) => handleManualDbInput(index, (e.target as HTMLInputElement).value)}
+							placeholder="Manual dB"
+							class="w-16 px-1 py-0.5 text-xs border border-gray-300 rounded text-center"
+							step="0.1"
+						/>
 					</div>
 
 					<!-- Frequency Shift Dropdown -->
